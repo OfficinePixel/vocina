@@ -195,13 +195,54 @@ def _pronunciabile(sigla):
             and re.search(r"[^aeiou]{2}$", s) is None)
 
 
+def _articoli_re(articoli):
+    """Gli articoli come alternativa di regex, anche con la maiuscola e con l'apostrofo tipografico."""
+    forme = sorted({f for a in articoli for f in (a, a[0].upper() + a[1:])}, key=len, reverse=True)
+    return "|".join(re.escape(f).replace("'", "['’]") for f in forme)
+
+
+_ORD_M = _articoli_re(DATI["ordinale_grado"]["maschili"])
+_ORD_F = _articoli_re(DATI["ordinale_grado"]["femminili"])
+_UNO = DATI["uno"]
+
+
+def _grado_o_ordinale(m):
+    """«N°» dopo un articolo singolare o prima di un mese è un ordinale; senza, resta per i gradi."""
+    n, segno = int(m[1]), m[2]
+    if segno == "ª":
+        return _ordinale(n, True)
+    if segno == "º":
+        return _ordinale(n, False)
+    prima = m.string[max(0, m.start() - 30):m.start()]
+    if re.search(r"(?<![" + LETTERE + r"])(?:" + _ORD_F + r")\s+$", prima):
+        return _ordinale(n, True)
+    if (re.search(r"(?<![" + LETTERE + r"])(?:(?:" + _ORD_M + r")\s+|" + r"(?:" + _ORD_M + r"))$", prima)
+            or re.match(r"\s+(?:" + "|".join(MESI) + r")(?![" + LETTERE + r"])", m.string[m.end():])):
+        return _ordinale(n, False)
+    return m[0]
+
+
+def _uno(m):
+    """«1 minuto» → «un minuto»: l'1 davanti a un nome si legge come articolo, col genere indovinato."""
+    parola = m[1]
+    p = parola.lower()
+    if p in _UNO["non_nomi"]:
+        return m[0]
+    femminile = p in _UNO["femminili"] or (p not in _UNO["maschili_a"]
+                                           and any(p.endswith(s) for s in _UNO["suffissi_femminili"]))
+    if femminile:
+        return ("un'" if p[0] in "aeiouàèéìòù" else "una ") + parola
+    uno = re.match(r"z|gn|ps|pn|x|y|s[^aeiouàèéìòù]|i[aeiou]", p)
+    return ("uno " if uno else "un ") + parola
+
+
 def _compita(lettere_):
     return " ".join(NOMI_LETTERE[c] for c in lettere_.lower() if c in NOMI_LETTERE)
 
 
 def normalizza(testo):
     """Il testo con numeri, unità, abbreviazioni, sigle e simboli scritti in parole."""
-    t = re.sub(r"(?<![0-9])([0-9]{1,4})(°|º|ª)(?!C)", lambda m: _ordinale(int(m[1]), m[2] == "ª"), testo)
+    t = re.sub(r"(?<![0-9.,])([0-9]{1,4})(°|º|ª)(?!C)", _grado_o_ordinale, testo)
     t = unicodedata.normalize("NFKC", t).translate(_QUOTES)
     t = re.sub(r"\.{3,}", "…", t)
     t = re.sub(r"-{2,}|\s-\s", " — ", t)
@@ -250,6 +291,7 @@ def normalizza(testo):
     t = re.sub(r"(?<![" + LETTERE + r"])([A-Z])(?=[0-9])", lambda m: NOMI_LETTERE[m[1].lower()] + " ", t)
     t = re.sub(r"([" + LETTERE + r"])(?=[0-9])", r"\1 ", t)
     t = re.sub(r"(?<=[0-9])(?=[" + LETTERE + r"])", " ", t)
+    t = re.sub(r"(?<![0-9.,\-−" + LETTERE + r"])1 ([" + LETTERE + r"]+)", _uno, t)
     t = re.sub(r"(?:(?<![" + LETTERE + r"])(il|Il|del|Del|dal|Dal|al|Al|nel|Nel|sul|Sul) )?"
                r"(?:(" + _NUM + r"),([0-9]{2}) euro"
                r"|(?:(?<![0-9" + LETTERE + r"])(-|−))?(" + _NUM + r")(?:,([0-9]+))?(\s?%)?)", numero, t)

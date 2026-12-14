@@ -156,10 +156,41 @@ export function creaG2P(DATI) {
     return /[aeiou]/.test(s) && !/[^aeiou]{3}/.test(s) && !/[^aeiou]{2}$/.test(s);
   }
 
+  // Gli articoli come alternativa di regex, anche con la maiuscola e con l'apostrofo tipografico.
+  const articoliRe = (articoli) => [...new Set(articoli.flatMap((a) => [a, a[0].toUpperCase() + a.slice(1)]))]
+    .sort((a, b) => b.length - a.length).map((f) => escape(f).replaceAll("'", "['’]")).join("|");
+  const ORD_M = articoliRe(DATI.ordinale_grado.maschili);
+  const ORD_F = articoliRe(DATI.ordinale_grado.femminili);
+  const UNO = DATI.uno;
+
+  // «N°» dopo un articolo singolare o prima di un mese è un ordinale; senza, resta per i gradi.
+  function gradoOOrdinale(m0, n, segno, inizio, testo) {
+    n = Number(n);
+    if (segno === "ª") return ordinale(n, true);
+    if (segno === "º") return ordinale(n, false);
+    const prima = testo.slice(Math.max(0, inizio - 30), inizio);
+    if (new RegExp("(?<![" + LETTERE + "])(?:" + ORD_F + ")\\s+$").test(prima)) return ordinale(n, true);
+    if (new RegExp("(?<![" + LETTERE + "])(?:(?:" + ORD_M + ")\\s+|(?:" + ORD_M + "))$").test(prima)
+      || new RegExp("^\\s+(?:" + MESI.join("|") + ")(?![" + LETTERE + "])").test(testo.slice(inizio + m0.length))) {
+      return ordinale(n, false);
+    }
+    return m0;
+  }
+
+  // «1 minuto» → «un minuto»: l'1 davanti a un nome si legge come articolo, col genere indovinato.
+  function uno(m) {
+    const parola = m[1], p = parola.toLowerCase();
+    if (UNO.non_nomi.includes(p)) return m[0];
+    const femminile = UNO.femminili.includes(p)
+      || (!UNO.maschili_a.includes(p) && UNO.suffissi_femminili.some((s) => p.endsWith(s)));
+    if (femminile) return ("aeiouàèéìòù".includes(p[0]) ? "un'" : "una ") + parola;
+    return (/^(?:z|gn|ps|pn|x|y|s[^aeiouàèéìòù]|i[aeiou])/.test(p) ? "uno " : "un ") + parola;
+  }
+
   const compita = (l) => [...l.toLowerCase()].filter((c) => c in NOMI_LETTERE).map((c) => NOMI_LETTERE[c]).join(" ");
 
   function normalizza(testo) {
-    let t = sub("(?<![0-9])([0-9]{1,4})(°|º|ª)(?!C)", (m) => ordinale(Number(m[1]), m[2] === "ª"), testo);
+    let t = testo.replace(/(?<![0-9.,])([0-9]{1,4})(°|º|ª)(?!C)/g, gradoOOrdinale);
     t = [...t.normalize("NFKC")].map((c) => QUOTES[c] ?? c).join("");
     t = t.replace(/\.{3,}/g, "…");
     t = t.replace(/-{2,}|\s-\s/g, " — ");
@@ -200,6 +231,7 @@ export function creaG2P(DATI) {
     t = sub("(?<![" + LETTERE + "])([A-Z])(?=[0-9])", (m) => NOMI_LETTERE[m[1].toLowerCase()] + " ", t);
     t = t.replace(new RegExp("([" + LETTERE + "])(?=[0-9])", "g"), "$1 ");
     t = t.replace(new RegExp("(?<=[0-9])(?=[" + LETTERE + "])", "g"), " ");
+    t = sub("(?<![0-9.,\\-−" + LETTERE + "])1 ([" + LETTERE + "]+)", uno, t);
     t = sub("(?:(?<![" + LETTERE + "])(il|Il|del|Del|dal|Dal|al|Al|nel|Nel|sul|Sul) )?"
       + "(?:(" + NUM + "),([0-9]{2}) euro"
       + "|(?:(?<![0-9" + LETTERE + "])(-|−))?(" + NUM + ")(?:,([0-9]+))?(\\s?%)?)", (m) => {
